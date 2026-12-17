@@ -1,0 +1,85 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Whistle: learn your Laws of the Game</title>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@700&family=Barlow:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{--pitch:#0f5c3a;--chalk:#fff;--ink:#10231a;--yellow:#ffd21f;--red:#d7263d}
+body{margin:0;background:var(--pitch);color:var(--chalk);font:18px/1.5 Barlow,sans-serif}
+main{max-width:640px;margin:auto;padding:24px 16px}
+h1,h2{font-family:'Barlow Condensed',sans-serif;line-height:1.05;margin:.2em 0}h1{font-size:3rem}h2{font-size:2rem}
+.card{background:var(--chalk);color:var(--ink);border-radius:12px;padding:24px;margin:16px 0;border-top:14px solid var(--yellow)}
+button,input{font:inherit;padding:10px 16px;border-radius:8px;border:2px solid var(--ink);margin:4px 4px 4px 0}
+button{background:var(--yellow);color:var(--ink);font-weight:600;cursor:pointer}button:disabled{cursor:default;opacity:.7}
+.opt{display:block;width:100%;text-align:left;background:var(--chalk)}
+.right{background:#9be3b0;opacity:1!important}.wrong{background:var(--red);color:#fff;opacity:1!important}
+</style></head><body><main>
+<h1>Whistle</h1><p>Upload your Laws of the Game, flip through the rules, then referee 20 match situations.</p>
+<p><input id="file" type="file" accept=".pdf,.txt" aria-label="Laws of the Game file"> <input id="pass" type="password" placeholder="Passcode (if set)"></p>
+<button id="go">Make slides</button> <button id="saved" hidden>Open last slides</button>
+<p id="status" role="status"></p><div id="view"></div>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script>
+const $=id=>document.getElementById(id), esc=s=>String(s??"").replace(/[&<>"]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c]));
+let slides=[],qs=[],i=0,score=0,busy=false;
+const say=t=>$("status").textContent=t;
+async function ai(body){
+  const r=await fetch("/.netlify/functions/ai",{method:"POST",headers:{"content-type":"application/json","x-passcode":$("pass").value},body:JSON.stringify(body)});
+  const d=await r.json().catch(()=>({error:"The server timed out or failed. Try again."}));
+  if(!r.ok||d.error)throw Error(d.error); return d;
+}
+async function read(f){
+  if(!f.name.toLowerCase().endsWith(".pdf"))return f.text();
+  pdfjsLib.GlobalWorkerOptions.workerSrc="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+  const pdf=await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise; let out="";
+  for(let p=1;p<=pdf.numPages;p++){say(`Reading page ${p} of ${pdf.numPages}`);
+    const c=await (await pdf.getPage(p)).getTextContent(); out+=c.items.map(x=>x.str).join(" ")+"\n";}
+  return out;
+}
+async function run(fn){ if(busy)return; busy=true; try{await fn()}catch(e){say(e.message)} busy=false; }
+$("go").onclick=()=>run(async()=>{
+  const f=$("file").files[0]; if(!f)return say("Choose a PDF or text file first.");
+  const text=await read(f); if(text.trim().length<200)return say("No readable text found. Scanned PDFs need OCR first.");
+  const parts=text.match(/[\s\S]{1,14000}/g), found=new Map();
+  for(let n=0;n<parts.length;n++){say(`Reviewing section ${n+1} of ${parts.length}`);
+    for(const s of (await ai({task:"slides",text:parts[n]})).slides||[]){
+      const k=s.law+"|"+String(s.title).toLowerCase(), old=found.get(k);
+      if(old)old.points=[...new Set([...old.points,...(s.points||[])])]; else found.set(k,{...s,points:s.points||[]});
+    }}
+  slides=[...found.values()].sort((a,b)=>(a.law??99)-(b.law??99));
+  if(!slides.length)return say("No rules found in that file.");
+  try{localStorage.setItem("deck",JSON.stringify(slides))}catch{}
+  i=0;say("");slide();
+});
+function slide(){
+  const s=slides[i];
+  $("view").innerHTML=`<div class="card"><h2>${s.law?"Law "+esc(s.law)+": ":""}${esc(s.title)}</h2><p>${esc(s.summary)}</p><ul>${s.points.map(p=>`<li>${esc(p)}</li>`).join("")}</ul></div>
+  <button id="prev">Back</button><button id="next">Next</button> ${i+1} of ${slides.length}<p><button id="quiz">Start 20-question quiz</button></p>`;
+  $("prev").onclick=()=>{if(i){i--;slide()}};
+  $("next").onclick=()=>{if(i<slides.length-1){i++;slide()}};
+  $("quiz").onclick=()=>run(quiz);
+}
+document.onkeydown=e=>{const b=$(e.key==="ArrowLeft"?"prev":e.key==="ArrowRight"?"next":"");if(b)b.click()};
+async function quiz(){
+  const mix=[...slides].sort(()=>Math.random()-.5), half=Math.ceil(mix.length/2); qs=[];
+  for(const [n,group] of [mix.slice(0,half),mix.length>1?mix.slice(half):mix].entries()){
+    say(`Writing questions ${n*10+1} to ${n*10+10}`);
+    let t="";for(const s of group){const line=JSON.stringify(s)+"\n";if(t.length+line.length>50000)break;t+=line}
+    qs.push(...((await ai({task:"quiz",text:t,count:10})).questions||[]).slice(0,10));
+  }
+  if(!qs.length)return say("No questions came back. Try again.");
+  i=0;score=0;say("");question();
+}
+function question(){
+  const q=qs[i], order=q.options.map((_,k)=>k).sort(()=>Math.random()-.5);
+  $("view").innerHTML=`<p>Question ${i+1} of ${qs.length}. Score ${score}</p><div class="card"><p>${esc(q.scenario)}</p>${order.map(k=>`<button class="opt" data-k="${k}">${esc(q.options[k])}</button>`).join("")}<div id="why"></div></div>`;
+  const all=[...document.querySelectorAll(".opt")];
+  all.forEach(b=>b.onclick=()=>{
+    const ok=+b.dataset.k===q.answer; if(ok)score++; else b.classList.add("wrong");
+    all.forEach(x=>{x.disabled=true;if(+x.dataset.k===q.answer)x.classList.add("right")});
+    $("why").innerHTML=`<p><b>${ok?"Correct call.":"Wrong call."}</b> ${esc(q.why)} (${esc(q.rule)})</p><button id="go2">${i+1<qs.length?"Next question":"See result"}</button>`;
+    $("go2").onclick=()=>{if(++i<qs.length)return question();
+      $("view").innerHTML=`<div class="card"><h2>Full time: ${score} of ${qs.length}</h2><button id="back">Review slides</button></div>`;
+      $("back").onclick=()=>{i=0;slide()}};
+  });
+}
+try{const d=JSON.parse(localStorage.getItem("deck"));if(d?.length){$("saved").hidden=false;$("saved").onclick=()=>{slides=d;i=0;slide()}}}catch{}
+</script></body></html>

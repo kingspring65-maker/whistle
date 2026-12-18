@@ -45,7 +45,7 @@ $("go").onclick=()=>run(async()=>{
       if(old)old.points=[...new Set([...old.points,...(s.points||[])])]; else found.set(k,{...s,points:s.points||[]});
     }}
   slides=[...found.values()].sort((a,b)=>(a.law??99)-(b.law??99));
-  if(!slides.length)return say("No rules found in that file.");
+  if(!slides.length)return say(`No rules found. The app read ${text.length} characters across ${parts.length} sections. Start of text: "${text.trim().slice(0,150)}". If that looks garbled, the PDF's text can't be read; try exporting it as .txt.`);
   try{localStorage.setItem("deck",JSON.stringify(slides))}catch{}
   i=0;say("");slide();
 });
